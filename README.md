@@ -4,7 +4,7 @@
 
 `baton-greenhouse` is a connector for [Greenhouse](https://www.greenhouse.com/) built using the [Baton SDK](https://github.com/conductorone/baton-sdk).
 
-Check out [Baton](https://github.com/conductorone/baton) to learn more the project in general.
+Check out [Baton](https://github.com/conductorone/baton-sdk) to learn more the project in general.
 
 # Getting Started
 
@@ -22,13 +22,12 @@ baton resources
 
 ```
 docker run --rm -v $(pwd):/out -e BATON_USERNAME=harvest-api-key -e BATON_DOMAIN_URL=domain_url -e BATON_API_KEY=apiKey -e BATON_USERNAME=username public.ecr.aws/conductorone/baton-greenhouse:latest -f "/out/sync.c1z"
-docker run --rm -v $(pwd):/out ghcr.io/conductorone/baton:latest -f "/out/sync.c1z" resources
 ```
 
 ## source
 
 ```
-go install github.com/conductorone/baton/cmd/baton@main
+git clone --depth 1 https://github.com/ConductorOne/baton-sdk && (cd baton-sdk && go install ./cmd/baton)
 go install github.com/conductorone/baton-greenhouse/cmd/baton-greenhouse@main
 
 baton-greenhouse --username=API_TOKEN

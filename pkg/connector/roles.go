@@ -3,10 +3,11 @@ package connector
 import (
 	"context"
 	"fmt"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"strconv"
 
 	"github.com/conductorone/baton-greenhouse/pkg/client"
-	"github.com/conductorone/baton-greenhouse/pkg/models"
 	v2 "github.com/conductorone/baton-sdk/pb/c1/connector/v2"
 	"github.com/conductorone/baton-sdk/pkg/annotations"
 	"github.com/conductorone/baton-sdk/pkg/pagination"
@@ -17,15 +18,15 @@ import (
 )
 
 type roleBuilder struct {
-	client *client.GreenhouseClient
+	client client.Client
 }
 
 const (
 	rolePermissionName = "assigned"
 
-	// User Roles can be type 'interviewer' or 'job_admin'.
-	roleTypeInterviewer = "interviewer"
-	roleTypeJobAdmin    = "job_admin"
+	// User Roles can be type 'interviewer' or 'job_admin' (Harvest v1), or
+	// 'deprecated_interviewer', 'job_admin' or 'site_admin' (Harvest v3).
+	roleTypeJobAdmin = "job_admin"
 
 	// This is a constant used to map the Entitlement created for the Site Admins.
 	roleTypeSiteAdmin = "site_admin"
@@ -44,26 +45,26 @@ func (b *roleBuilder) List(ctx context.Context, _ *v2.ResourceId, pToken *pagina
 		if rateLimitData != nil {
 			outAnnotations.WithRateLimiting(rateLimitData)
 		}
-		return nil, "", outAnnotations, err
+		return nil, "", outAnnotations, fmt.Errorf("baton-greenhouse: failed to list user roles: %w", err)
 	}
 
 	for _, userRole := range userRoles {
 		// Only the roles of type "Job Admin" will be created.
-		if userRole.Type != roleTypeJobAdmin {
+		if userRole.RoleType != roleTypeJobAdmin {
 			continue
 		}
 
 		newRoleResource, err := createRoleResource(
 			strconv.Itoa(userRole.ID),
 			userRole.Name,
-			userRole.Type,
+			userRole.RoleType,
 		)
 		if err != nil {
 			logger.Debug(
-				fmt.Sprintf("Role resource creation failed. UserRoleID: %d; UserRoleType: %s", userRole.ID, userRole.Type),
+				fmt.Sprintf("Role resource creation failed. UserRoleID: %d; UserRoleType: %s", userRole.ID, userRole.RoleType),
 				zap.Error(err),
 			)
-			return nil, "", nil, err
+			return nil, "", nil, fmt.Errorf("baton-greenhouse: failed to build role resource: %w", err)
 		}
 		roleResources = append(roleResources, newRoleResource)
 
@@ -71,14 +72,14 @@ func (b *roleBuilder) List(ctx context.Context, _ *v2.ResourceId, pToken *pagina
 		newRoleResource, err = createRoleResource(
 			fmt.Sprintf("future-job:%d", userRole.ID),
 			fmt.Sprintf("Future Job: %s", userRole.Name),
-			userRole.Type,
+			userRole.RoleType,
 		)
 		if err != nil {
 			logger.Debug(
-				fmt.Sprintf("Role resource (future-job) creation failed. UserRoleID: %d; UserRoleType: %s", userRole.ID, userRole.Type),
+				fmt.Sprintf("Role resource (future-job) creation failed. UserRoleID: %d; UserRoleType: %s", userRole.ID, userRole.RoleType),
 				zap.Error(err),
 			)
-			return nil, "", nil, err
+			return nil, "", nil, fmt.Errorf("baton-greenhouse: failed to build future job role resource: %w", err)
 		}
 		roleResources = append(roleResources, newRoleResource)
 	}
@@ -90,7 +91,7 @@ func (b *roleBuilder) List(ctx context.Context, _ *v2.ResourceId, pToken *pagina
 		roleTypeSiteAdmin,
 	)
 	if err != nil {
-		return nil, "", nil, err
+		return nil, "", nil, fmt.Errorf("baton-greenhouse: failed to build site admin role resource: %w", err)
 	}
 
 	roleResources = append(roleResources, siteAdminResource)
@@ -118,51 +119,55 @@ func (b *roleBuilder) Grants(_ context.Context, _ *v2.Resource, _ *pagination.To
 	return nil, "", nil, nil
 }
 
-func (b *roleBuilder) Grant(_ context.Context, _ *v2.Resource, _ *v2.Entitlement) (annotations.Annotations, error) {
-	return nil, nil
+// Grant is not supported: the Greenhouse API cannot assign Site Admin or job roles
+// to a user.
+func (b *roleBuilder) Grant(_ context.Context, _ *v2.Resource, entitlement *v2.Entitlement) (annotations.Annotations, error) {
+	return nil, status.Errorf(codes.Unimplemented,
+		"baton-greenhouse: granting role %q is not supported", entitlement.GetResource().GetId().GetResource())
 }
 
-// Revoke removes the Site Admin role from the user by setting their permission level to "basic".
+// Revoke removes the Site Admin role from the user. Only the site_admin role is
+// revocable. Both API versions do it by demoting the user to Basic, which also
+// removes their job and future job permissions; Greenhouse has no call that removes
+// only Site Admin, and the demotion cannot be undone through the API.
+//
+// Job admin and future job role grants are refused rather than revoked, because the
+// only calls available would demote the user's whole account instead of removing
+// that single role.
 func (b *roleBuilder) Revoke(ctx context.Context, grant *v2.Grant) (annotations.Annotations, error) {
-	id := grant.Principal.Id.Resource
+	roleID := grant.GetEntitlement().GetResource().GetId().GetResource()
+	if roleID != roleTypeSiteAdmin {
+		return nil, status.Errorf(codes.Unimplemented,
+			"baton-greenhouse: revoking role %q is not supported; only the site admin role can be revoked", roleID)
+	}
 
+	id := grant.GetPrincipal().GetId().GetResource()
 	userID, err := strconv.Atoi(id)
 	if err != nil {
-		return nil, fmt.Errorf("failed to convert user ID to int: %w", err)
+		return nil, fmt.Errorf("baton-greenhouse: failed to convert user ID to int: %w", err)
 	}
 
 	err = b.client.RevokeUserSiteAdmin(ctx, userID)
 	if err != nil {
-		return nil, fmt.Errorf("failed to revoke site admin role: %w", err)
+		return nil, fmt.Errorf("baton-greenhouse: failed to revoke site admin role: %w", err)
 	}
 
 	return nil, nil
 }
 
-func extractUniqueUserRolesIDs(permissionList interface{}) ([]int, error) {
-	userRoleIDs := make(map[int]struct{})
-
-	switch sliceData := permissionList.(type) {
-	case []models.JobPermission:
-		for _, jobPermission := range sliceData {
-			userRoleIDs[jobPermission.UserRoleID] = struct{}{}
+// uniqueRoleIDs returns the distinct role IDs referenced by a list of permissions.
+func uniqueRoleIDs[T any](perms []T, roleID func(T) int) []int {
+	seen := make(map[int]struct{}, len(perms))
+	ids := make([]int, 0, len(perms))
+	for _, p := range perms {
+		id := roleID(p)
+		if _, ok := seen[id]; ok {
+			continue
 		}
-
-	case []models.FutureJobPermission:
-		for _, futureJobPermission := range sliceData {
-			userRoleIDs[futureJobPermission.UserRoleID] = struct{}{}
-		}
-
-	default:
-		return nil, fmt.Errorf("unsupported data type: expected []StructA or []StructB, got %T", permissionList)
+		seen[id] = struct{}{}
+		ids = append(ids, id)
 	}
-
-	var IDs []int
-	for ID := range userRoleIDs {
-		IDs = append(IDs, ID)
-	}
-
-	return IDs, nil
+	return ids
 }
 
 func createRoleResource(roleID, name, roleType string) (*v2.Resource, error) {
@@ -172,19 +177,16 @@ func createRoleResource(roleID, name, roleType string) (*v2.Resource, error) {
 		"type": roleType,
 	}
 
-	roleTraits := []resourceSdk.RoleTraitOption{
-		resourceSdk.WithRoleProfile(profile),
-	}
-
 	return resourceSdk.NewRoleResource(
 		name,
 		roleResourceType,
 		roleID,
-		roleTraits,
+		nil,
+		resourceSdk.WithResourceProfile(profile),
 	)
 }
 
-func newRoleBuilder(c *client.GreenhouseClient) *roleBuilder {
+func newRoleBuilder(c client.Client) *roleBuilder {
 	return &roleBuilder{
 		client: c,
 	}

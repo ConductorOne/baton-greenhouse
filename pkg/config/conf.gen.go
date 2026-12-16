@@ -6,6 +6,9 @@ import "reflect"
 type Greenhouse struct {
 	Username string `mapstructure:"username"`
 	On_behalf_of_email string `mapstructure:"on_behalf_of_email"`
+	GreenhouseClientId string `mapstructure:"greenhouse-client-id"`
+	GreenhouseClientSecret string `mapstructure:"greenhouse-client-secret"`
+	OnBehalfOfUserId string `mapstructure:"on-behalf-of-user-id"`
 	BaseUrl string `mapstructure:"base-url"`
 }
 

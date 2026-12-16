@@ -95,7 +95,7 @@
     {
       "name": "username",
       "displayName": "Greenhouse username (API token)",
-      "description": "The username is your Greenhouse API token",
+      "description": "Legacy Harvest API key (Harvest v1). Greenhouse deprecated Harvest v1/v2 (removal date August 31, 2026); use OAuth client credentials instead.",
       "isSecret": true,
       "stringField": {}
     },
@@ -104,9 +104,62 @@
       "displayName": "On behalf of",
       "description": "Email of the Site Admin user",
       "stringField": {}
+    },
+    {
+      "name": "greenhouse-client-id",
+      "displayName": "Greenhouse Client ID",
+      "description": "The Client ID for Greenhouse Harvest API v3 OAuth2 authentication",
+      "isRequired": true,
+      "stringField": {
+        "rules": {
+          "isRequired": true
+        }
+      }
+    },
+    {
+      "name": "greenhouse-client-secret",
+      "displayName": "Greenhouse Client Secret",
+      "description": "The Client Secret for Greenhouse Harvest API v3 OAuth2 authentication",
+      "isRequired": true,
+      "isSecret": true,
+      "stringField": {
+        "rules": {
+          "isRequired": true
+        }
+      }
+    },
+    {
+      "name": "on-behalf-of-user-id",
+      "displayName": "On behalf of (User ID)",
+      "description": "Optional. Numeric Greenhouse user ID to act as. Every request runs with this user's permissions and writes are attributed to them in the audit log. If empty, requests run as the credential's integration service user.",
+      "stringField": {}
     }
   ],
   "displayName": "Greenhouse",
   "helpUrl": "/docs/baton/greenhouse",
-  "iconUrl": "/static/app-icons/greenhouse.svg"
+  "iconUrl": "/static/app-icons/greenhouse.svg",
+  "fieldGroups": [
+    {
+      "name": "api-token",
+      "displayName": "API token (Harvest v1, legacy)",
+      "helpText": "Legacy Harvest API key. Greenhouse deprecated Harvest v1/v2 (removal August 31, 2026; cutoffs vary by organization); it may already fail with 401.",
+      "fields": [
+        "username",
+        "on_behalf_of_email",
+        "base-url"
+      ],
+      "default": true
+    },
+    {
+      "name": "oauth-client-credentials",
+      "displayName": "OAuth client credentials (Harvest v3)",
+      "helpText": "Authenticate with a Harvest v3 (OAuth) credential's client ID and client secret.",
+      "fields": [
+        "greenhouse-client-id",
+        "greenhouse-client-secret",
+        "on-behalf-of-user-id",
+        "base-url"
+      ]
+    }
+  ]
 }

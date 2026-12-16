@@ -134,6 +134,11 @@ func run() error {
 	srv := &server{
 		store:  st,
 		tokens: newTokenStore(),
+		creds: credentials{
+			apiKey:       envOrDefault("MOCK_API_KEY", defaultAPIKey),
+			clientID:     envOrDefault("MOCK_CLIENT_ID", defaultClientID),
+			clientSecret: envOrDefault("MOCK_CLIENT_SECRET", defaultClientSecret),
+		},
 	}
 	limiter := newRateLimiter(*rateLimit, *rateWindow)
 
@@ -144,8 +149,8 @@ func run() error {
 		writeJSON(w, http.StatusNotFound, map[string]any{"message": "Resource not found", "errors": []any{}})
 	})
 
-	log.Printf("Greenhouse Harvest mock (v1 + v3) listening on port %s; seed=%d rate-limit=%d per %s",
-		port, *seed, *rateLimit, *rateWindow)
+	log.Printf("Greenhouse Harvest mock (v1 + v3) listening on port %s; seed=%d rate-limit=%d per %s; api key %q, client id %q",
+		port, *seed, *rateLimit, *rateWindow, srv.creds.apiKey, srv.creds.clientID)
 
 	server := &http.Server{
 		Addr:         ":" + port,
@@ -157,10 +162,27 @@ func run() error {
 	return server.ListenAndServe()
 }
 
+// Default credentials the mock accepts; anything else gets a 401, so CI can check
+// that the connector rejects bad credentials. Override with MOCK_API_KEY,
+// MOCK_CLIENT_ID and MOCK_CLIENT_SECRET.
+const (
+	defaultAPIKey       = "test-api-key"
+	defaultClientID     = "test-client-id"
+	defaultClientSecret = "test-client-secret"
+)
+
+// credentials are the only API key and OAuth client the mock accepts.
+type credentials struct {
+	apiKey       string
+	clientID     string
+	clientSecret string
+}
+
 // server bundles the state the handlers share.
 type server struct {
 	store  *store
 	tokens *tokenStore
+	creds  credentials
 }
 
 type statusRecorder struct {

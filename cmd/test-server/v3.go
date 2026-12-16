@@ -104,7 +104,7 @@ func (s *server) handleToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, secret, ok := r.BasicAuth()
-	if !ok || id == "" || secret == "" {
+	if !ok || id != s.creds.clientID || secret != s.creds.clientSecret {
 		w.Header().Set("WWW-Authenticate", `Basic realm="greenhouse"`)
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid_client"})
 		return

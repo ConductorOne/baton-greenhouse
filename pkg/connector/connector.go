@@ -4,9 +4,12 @@ package connector
 import (
 	"context"
 	"fmt"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"io"
 
 	"github.com/conductorone/baton-greenhouse/pkg/client"
+	cfg "github.com/conductorone/baton-greenhouse/pkg/config"
 	v2 "github.com/conductorone/baton-sdk/pb/c1/connector/v2"
 	"github.com/conductorone/baton-sdk/pkg/annotations"
 	"github.com/conductorone/baton-sdk/pkg/connectorbuilder"
@@ -14,7 +17,7 @@ import (
 
 // Connector implements the baton connector interface for Greenhouse.
 type Connector struct {
-	client *client.GreenhouseClient
+	client client.Client
 }
 
 // ResourceSyncers returns a ResourceSyncer for each resource type that should be synced from the upstream service.
@@ -79,12 +82,29 @@ func (d *Connector) Validate(_ context.Context) (annotations.Annotations, error)
 	return nil, nil
 }
 
-// New returns a new instance of the connector.
-func New(ctx context.Context, onBehalfOf, username, baseURL string) (*Connector, error) {
-	c, err := client.New(ctx, username, onBehalfOf, baseURL)
-	if err != nil {
-		return nil, fmt.Errorf("unable to create a connector, error: %w", err)
+// New returns a new instance of the connector. The auth method is the field group
+// selected in the configuration: OAuth client credentials use Harvest v3, and the
+// API token group uses Harvest v1. An empty auth method resolves to the API token
+// group, so configurations that never selected one keep using v1.
+func New(ctx context.Context, ghc *cfg.Greenhouse, authMethod string) (*Connector, error) {
+	var (
+		c   client.Client
+		err error
+	)
+
+	switch authMethod {
+	case cfg.OAuthClientCredsGroup:
+		c, err = client.NewV3(ctx, ghc.GreenhouseClientId, ghc.GreenhouseClientSecret, ghc.OnBehalfOfUserId, ghc.BaseUrl)
+	case cfg.APITokenGroup, "":
+		c, err = client.NewV1(ctx, ghc.Username, ghc.On_behalf_of_email, ghc.BaseUrl)
+	default:
+		return nil, status.Errorf(codes.InvalidArgument,
+			"baton-greenhouse: unknown auth method %q; use %q or %q", authMethod, cfg.APITokenGroup, cfg.OAuthClientCredsGroup)
 	}
+	if err != nil {
+		return nil, fmt.Errorf("baton-greenhouse: unable to create a connector: %w", err)
+	}
+
 	return &Connector{
 		client: c,
 	}, nil

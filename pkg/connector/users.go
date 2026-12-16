@@ -6,6 +6,7 @@ import (
 	"strconv"
 
 	"github.com/conductorone/baton-greenhouse/pkg/client"
+	"github.com/conductorone/baton-greenhouse/pkg/models"
 	v2 "github.com/conductorone/baton-sdk/pb/c1/connector/v2"
 	"github.com/conductorone/baton-sdk/pkg/annotations"
 	"github.com/conductorone/baton-sdk/pkg/connectorbuilder"
@@ -15,7 +16,7 @@ import (
 )
 
 type userBuilder struct {
-	client *client.GreenhouseClient
+	client client.Client
 }
 
 var _ connectorbuilder.AccountManager = &userBuilder{}
@@ -33,13 +34,13 @@ func (b *userBuilder) List(ctx context.Context, _ *v2.ResourceId, pToken *pagina
 		if rateLimitData != nil {
 			outAnnotations.WithRateLimiting(rateLimitData)
 		}
-		return nil, "", outAnnotations, fmt.Errorf("cannot list users, error: %w", err)
+		return nil, "", outAnnotations, fmt.Errorf("baton-greenhouse: cannot list users: %w", err)
 	}
 
 	for _, user := range users {
 		userResource, err := parseIntoUserResource(user)
 		if err != nil {
-			return nil, "", nil, err
+			return nil, "", nil, fmt.Errorf("baton-greenhouse: failed to build user resource: %w", err)
 		}
 
 		userResources = append(userResources, userResource)
@@ -69,20 +70,21 @@ func (b *userBuilder) Grants(ctx context.Context, userResource *v2.Resource, pTo
 
 	tokens, err := client.DeserializeTokens(pToken.Token)
 	if err != nil {
-		return nil, "", nil, err
+		return nil, "", nil, fmt.Errorf("baton-greenhouse: invalid page token: %w", err)
 	}
 
-	user, rateLimitData, err := b.client.RetrieveUserData(ctx, userResource.Id.Resource)
+	// is_admin comes from the profile List stored on the resource the SDK passes in.
+	isAdmin, ok := resource.GetProfile(userResource).GetFields()["is_admin"]
+	if !ok {
+		return nil, "", nil, fmt.Errorf("baton-greenhouse: user %s has no is_admin profile field", userResource.GetId().GetResource())
+	}
+
+	numericUserID, err := strconv.Atoi(userResource.GetId().GetResource())
 	if err != nil {
-		if rateLimitData != nil {
-			outAnnotations.WithRateLimiting(rateLimitData)
-		}
-		return nil, "", outAnnotations, fmt.Errorf("cannot retrieve user: %w", err)
+		return nil, "", nil, fmt.Errorf("baton-greenhouse: invalid user ID %q: %w", userResource.GetId().GetResource(), err)
 	}
-	outAnnotations.WithRateLimiting(rateLimitData)
 
-	// If the user is a Site Admin, it should have that Grant and skip the other ones.
-	if user.SiteAdmin {
+	if isAdmin.GetBoolValue() {
 		roleResource := &v2.Resource{
 			Id: &v2.ResourceId{
 				ResourceType: roleResourceType.Id,
@@ -98,19 +100,16 @@ func (b *userBuilder) Grants(ctx context.Context, userResource *v2.Resource, pTo
 
 	// All the Job Permissions of the user will be requested in order to create a grant for any role
 	// for which the user has at least one Job with it.
-	userJobPermissions, rateLimitData, err := b.client.GetJobPermissionsOfAUser(ctx, &tokens, user.ID)
+	userJobPermissions, rateLimitData, err := b.client.ListUserJobPermissions(ctx, &tokens, numericUserID)
 	if err != nil {
 		if rateLimitData != nil {
 			outAnnotations.WithRateLimiting(rateLimitData)
 		}
-		return nil, "", outAnnotations, err
+		return nil, "", outAnnotations, fmt.Errorf("baton-greenhouse: failed to list job permissions: %w", err)
 	}
 	outAnnotations.WithRateLimiting(rateLimitData)
 
-	uniqueUserRoleIDs, err := extractUniqueUserRolesIDs(userJobPermissions)
-	if err != nil {
-		return nil, "", nil, err
-	}
+	uniqueUserRoleIDs := uniqueRoleIDs(userJobPermissions, func(p models.JobPermission) int { return p.RoleID })
 	for _, userRoleID := range uniqueUserRoleIDs {
 		roleResource := &v2.Resource{
 			Id: &v2.ResourceId{
@@ -125,19 +124,16 @@ func (b *userBuilder) Grants(ctx context.Context, userResource *v2.Resource, pTo
 
 	// Retrieves the list of 'Future Job Permissions' assigned to the user.
 	// These are Job Permissions that will be granted to the user when a job is created in a particular Department/Office combination.
-	userFutureJobPermissions, rateLimitData, err := b.client.GetFutureJobPermissionsOfAUser(ctx, &tokens, user.ID)
+	userFutureJobPermissions, rateLimitData, err := b.client.ListFutureJobPermissions(ctx, &tokens, numericUserID)
 	if err != nil {
 		if rateLimitData != nil {
 			outAnnotations.WithRateLimiting(rateLimitData)
 		}
-		return nil, "", outAnnotations, err
+		return nil, "", outAnnotations, fmt.Errorf("baton-greenhouse: failed to list future job permissions: %w", err)
 	}
 	outAnnotations.WithRateLimiting(rateLimitData)
 
-	uniqueUserRoleIDs, err = extractUniqueUserRolesIDs(userFutureJobPermissions)
-	if err != nil {
-		return nil, "", nil, err
-	}
+	uniqueUserRoleIDs = uniqueRoleIDs(userFutureJobPermissions, func(p models.FutureJobPermission) int { return p.RoleID })
 	for _, userRoleID := range uniqueUserRoleIDs {
 		futureRoleUserID := fmt.Sprintf("future-job:%d", userRoleID)
 		roleResource := &v2.Resource{
@@ -157,7 +153,7 @@ func (b *userBuilder) Grants(ctx context.Context, userResource *v2.Resource, pTo
 	} else {
 		nextToken, err = client.SerializeTokens(tokens)
 		if err != nil {
-			return nil, "", outAnnotations, err
+			return nil, "", outAnnotations, fmt.Errorf("baton-greenhouse: failed to serialize page token: %w", err)
 		}
 	}
 
@@ -191,49 +187,31 @@ func (b *userBuilder) CreateAccount(
 
 	email, ok := profile["email"].(string)
 	if !ok {
-		return nil, nil, nil, fmt.Errorf("missing or invalid 'email' in profile")
+		return nil, nil, nil, fmt.Errorf("baton-greenhouse: missing or invalid 'email' in profile")
 	}
 	firstName, ok := profile["first_name"].(string)
 	if !ok {
-		return nil, nil, nil, fmt.Errorf("missing or invalid 'first_name' in profile")
+		return nil, nil, nil, fmt.Errorf("baton-greenhouse: missing or invalid 'first_name' in profile")
 	}
 	lastName, ok := profile["last_name"].(string)
 	if !ok {
-		return nil, nil, nil, fmt.Errorf("missing or invalid 'last_name' in profile")
+		return nil, nil, nil, fmt.Errorf("baton-greenhouse: missing or invalid 'last_name' in profile")
 	}
 
-	user, err := b.client.GetAdminByEmail(ctx, b.client.GetOnBehalfOfEmail())
+	createdUser, err := b.client.CreateUserAccount(ctx, email, firstName, lastName)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("failed to resolve user ID: %w", err)
+		return nil, nil, nil, fmt.Errorf("baton-greenhouse: failed to create user: %w", err)
 	}
 
-	createdUser, err := b.client.CreateUserAccount(ctx, user.ID, email, firstName, lastName)
+	res, err := parseIntoUserResource(*createdUser)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("failed to create user: %w", err)
-	}
-
-	res, err := resource.NewUserResource(
-		firstName+" "+lastName,
-		userResourceType,
-		createdUser.ID,
-		[]resource.UserTraitOption{
-			resource.WithEmail(email, true),
-			resource.WithUserProfile(map[string]interface{}{
-				"email":      email,
-				"first_name": firstName,
-				"last_name":  lastName,
-				"id":         createdUser.ID,
-			}),
-		},
-	)
-	if err != nil {
-		return nil, nil, nil, fmt.Errorf("failed to build resource: %w", err)
+		return nil, nil, nil, fmt.Errorf("baton-greenhouse: failed to build resource: %w", err)
 	}
 
 	return &v2.CreateAccountResponse_SuccessResult{Resource: res}, nil, nil, nil
 }
 
-func newUserBuilder(c *client.GreenhouseClient) *userBuilder {
+func newUserBuilder(c client.Client) *userBuilder {
 	return &userBuilder{
 		client: c,
 	}

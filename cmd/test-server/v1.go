@@ -26,7 +26,7 @@ type v1FieldError struct {
 }
 
 func (s *server) registerV1(mux *http.ServeMux, limiter *rateLimiter) {
-	protect := func(h http.HandlerFunc) http.HandlerFunc { return requireV1Basic(limiter.wrap(h)) }
+	protect := func(h http.HandlerFunc) http.HandlerFunc { return s.requireV1Basic(limiter.wrap(h)) }
 	mux.HandleFunc("/v1/users", protect(s.handleV1Users))
 	mux.HandleFunc("/v1/users/permission_level", protect(s.handleV1PermissionLevel))
 	mux.HandleFunc("/v1/users/{id}/permissions/jobs", protect(s.handleV1JobPermissions))
@@ -38,10 +38,10 @@ func (s *server) registerV1(mux *http.ServeMux, limiter *rateLimiter) {
 }
 
 // requireV1Basic enforces Harvest v1 auth: Basic with the API key as username and a blank password.
-func requireV1Basic(next http.HandlerFunc) http.HandlerFunc {
+func (s *server) requireV1Basic(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		key, password, ok := r.BasicAuth()
-		if !ok || key == "" || password != "" {
+		if !ok || key != s.creds.apiKey || password != "" {
 			w.Header().Set("WWW-Authenticate", `Basic realm="Harvest"`)
 			v1Error(w, http.StatusUnauthorized, "Invalid Basic Auth credentials")
 			return

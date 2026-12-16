@@ -76,9 +76,13 @@ func (d *Connector) Metadata(_ context.Context) (*v2.ConnectorMetadata, error) {
 	}, nil
 }
 
-// Validate is called to ensure that the connector is properly configured. It should exercise any API credentials
-// to be sure that they are valid.
-func (d *Connector) Validate(_ context.Context) (annotations.Annotations, error) {
+// Validate reads one page of user roles, an endpoint every sync needs. With OAuth
+// client credentials this also fetches a token, so bad credentials or a missing
+// harvest:user_roles:list scope fail at setup rather than on the first sync.
+func (d *Connector) Validate(ctx context.Context) (annotations.Annotations, error) {
+	if _, _, _, err := d.client.ListUserRoles(ctx, ""); err != nil {
+		return nil, fmt.Errorf("baton-greenhouse: failed to validate credentials: %w", err)
+	}
 	return nil, nil
 }
 

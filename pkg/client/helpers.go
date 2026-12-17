@@ -4,23 +4,14 @@ import (
 	"encoding/json"
 	"fmt"
 	liburl "net/url"
-	"regexp"
 	"strconv"
-	"strings"
-
-	"github.com/conductorone/baton-sdk/pkg/uhttp"
 )
 
 // RequestCompleted is a placeholder for the PermissionsToken when the query is completed.
 const RequestCompleted = "request_completed_no_more_pages"
 
-var findNextURL = regexp.MustCompile(`\<([^>]+)\>`)
-
-func withBasicAuth(val string) uhttp.RequestOption {
-	return uhttp.WithHeader("Authorization", val)
-}
-
-func urlAddQuery(url string, params map[string]interface{}) (string, error) {
+// queryValues encodes string, int and bool params; other types are skipped.
+func queryValues(params map[string]interface{}) liburl.Values {
 	p := liburl.Values{}
 	for k, v := range params {
 		switch value := v.(type) {
@@ -30,29 +21,21 @@ func urlAddQuery(url string, params map[string]interface{}) (string, error) {
 			p.Add(k, strconv.Itoa(value))
 		case bool:
 			p.Add(k, strconv.FormatBool(value))
-		default:
-			continue
 		}
 	}
+	return p
+}
 
+func urlAddQuery(url string, params map[string]interface{}) (string, error) {
 	parsed, err := liburl.Parse(url)
 	if err != nil {
 		return "", fmt.Errorf("cannot parse URL, error: %w", err)
 	}
-
-	parsed.RawQuery = p.Encode()
-
+	parsed.RawQuery = queryValues(params).Encode()
 	return parsed.String(), nil
 }
 
-func getNextLink(raw string) string {
-	found := strings.Replace(findNextURL.FindString(raw), "<", "", 1)
-	return strings.Replace(found, ">", "", 1)
-}
-
 // JobPermissionPaginationTokens holds pagination tokens for job permission requests.
-// This pagination method could be modified to use the SDKs pagination bag instead.
-// Probably, that would be the best way to go. It's something to analyze.
 type JobPermissionPaginationTokens struct {
 	JobPermissionsToken       string
 	FutureJobPermissionsToken string

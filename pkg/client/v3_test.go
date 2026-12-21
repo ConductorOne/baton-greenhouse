@@ -176,7 +176,7 @@ func TestV3TokenRequestAndRefreshOn401(t *testing.T) {
 			t.Errorf("expected a refreshed token after the 401")
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`[]`))
+		_, _ = w.Write([]byte(`[{"id":1}]`))
 	})
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
@@ -193,5 +193,69 @@ func TestV3TokenRequestAndRefreshOn401(t *testing.T) {
 	}
 	if tokenCalls != 2 {
 		t.Fatalf("expected 2 token requests, got %d", tokenCalls)
+	}
+}
+
+// A 401 on a cached token (revoked or rotated early) is retried once with a new
+// token, so the call succeeds. If the new token is rejected too, the 401 is returned
+// without further retries.
+func TestV3RetriesOnceAfter401OnCachedToken(t *testing.T) {
+	ctx := context.Background()
+	var mu sync.Mutex
+	tokenCalls, usersCalls := 0, 0
+	accepted := "jwt-1"
+	mux := http.NewServeMux()
+	mux.HandleFunc("/token", func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		tokenCalls++
+		n := tokenCalls
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "jwt-" + strconv.Itoa(n), "expires_in": 3600})
+	})
+	mux.HandleFunc("/v3/users", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		usersCalls++
+		ok := r.Header.Get("Authorization") == "Bearer "+accepted
+		mu.Unlock()
+		if !ok {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[{"id":1}]`))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	c, err := NewV3(ctx, "id", "secret", "", srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := c.ListUsers(ctx, ""); err != nil {
+		t.Fatalf("first call: %v", err)
+	}
+
+	// The cached jwt-1 is revoked; Greenhouse now accepts only the next token.
+	mu.Lock()
+	accepted = "jwt-2"
+	mu.Unlock()
+	// Distinct URLs per call: uhttp caches successful GETs.
+	if _, _, _, err := c.ListUsers(ctx, srv.URL+"/v3/users?cursor=b"); err != nil {
+		t.Fatalf("call after revocation should succeed on retry: %v", err)
+	}
+	if tokenCalls != 2 || usersCalls != 3 {
+		t.Fatalf("token calls = %d, users calls = %d; want 2 and 3", tokenCalls, usersCalls)
+	}
+
+	// Every token is now rejected: one retry, then the 401 comes back.
+	mu.Lock()
+	accepted = "none"
+	mu.Unlock()
+	if _, _, _, err := c.ListUsers(ctx, srv.URL+"/v3/users?cursor=c"); status.Code(err) != codes.Unauthenticated {
+		t.Fatalf("expected Unauthenticated, got %v", err)
+	}
+	if tokenCalls != 3 || usersCalls != 5 {
+		t.Fatalf("token calls = %d, users calls = %d; want 3 and 5", tokenCalls, usersCalls)
 	}
 }

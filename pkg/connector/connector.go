@@ -4,8 +4,6 @@ package connector
 import (
 	"context"
 	"fmt"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 	"io"
 
 	"github.com/conductorone/baton-greenhouse/pkg/client"
@@ -13,6 +11,8 @@ import (
 	v2 "github.com/conductorone/baton-sdk/pb/c1/connector/v2"
 	"github.com/conductorone/baton-sdk/pkg/annotations"
 	"github.com/conductorone/baton-sdk/pkg/connectorbuilder"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // Connector implements the baton connector interface for Greenhouse.
@@ -76,11 +76,15 @@ func (d *Connector) Metadata(_ context.Context) (*v2.ConnectorMetadata, error) {
 	}, nil
 }
 
-// Validate reads one page of user roles, an endpoint every sync needs. With OAuth
-// client credentials this also fetches a token, so bad credentials or a missing
-// harvest:user_roles:list scope fail at setup rather than on the first sync.
+// Validate reads the first page of user roles and of users, both needed by every
+// sync. With OAuth client credentials this also fetches a token, so bad credentials,
+// a missing list scope, or an on-behalf-of user who is not a Site Admin (Greenhouse
+// then returns no users) fail at setup rather than on the first sync.
 func (d *Connector) Validate(ctx context.Context) (annotations.Annotations, error) {
 	if _, _, _, err := d.client.ListUserRoles(ctx, ""); err != nil {
+		return nil, fmt.Errorf("baton-greenhouse: failed to validate credentials: %w", err)
+	}
+	if _, _, _, err := d.client.ListUsers(ctx, ""); err != nil {
 		return nil, fmt.Errorf("baton-greenhouse: failed to validate credentials: %w", err)
 	}
 	return nil, nil

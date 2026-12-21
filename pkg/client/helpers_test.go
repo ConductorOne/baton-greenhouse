@@ -6,13 +6,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestUrlAddQuery(t *testing.T) {
+func TestFirstPageURL(t *testing.T) {
 	params := map[string]interface{}{
 		"per_page": 500,
 		"user_id":  123,
 	}
 
-	result, err := urlAddQuery("https://harvest.greenhouse.io/v3/user_job_permissions", params)
+	result, err := firstPageURL("https://harvest.greenhouse.io", "v3/user_job_permissions", params)
 	require.NoError(t, err)
 	require.Contains(t, result, "per_page=500")
 	require.Contains(t, result, "user_id=123")

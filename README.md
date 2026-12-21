@@ -10,7 +10,7 @@ Check out [Baton](https://github.com/conductorone/baton-sdk) to learn more the p
 
 The connector supports two authentication methods:
 
-- **OAuth client credentials (Harvest v3)**: create a **Harvest V3 (OAuth)** credential in Greenhouse (Configure > Dev Center > API Credential Management) and pass its Client ID and Client Secret with `--auth-method oauth-client-credentials`. Set `--on-behalf-of-user-id` to the numeric user ID of a Site Admin, since Greenhouse only lists users and roles for a Site Admin.
+- **OAuth client credentials (Harvest v3)**: create a **Harvest v3 (OAuth)** credential in Greenhouse (Configure > Dev Center > API Credential Management) and pass its Client ID and Client Secret with `--auth-method oauth-client-credentials`. Set `--on-behalf-of-user-id` to the numeric user ID of a Site Admin, since Greenhouse only lists users and roles for a Site Admin (a sync fails if it gets no users).
 - **API token (Harvest v1, legacy)**: pass a Harvest API key with `--username`. Greenhouse deprecated Harvest v1/v2 with a published removal date of August 31, 2026; the exact cutoff depends on your organization, and Harvest v1 may already be off for yours (requests then fail with 401).
 
 See [docs/connector.mdx](docs/connector.mdx) for the permissions each method needs.

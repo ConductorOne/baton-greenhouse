@@ -3,8 +3,6 @@ package connector
 import (
 	"context"
 	"fmt"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 	"strconv"
 
 	"github.com/conductorone/baton-greenhouse/pkg/client"
@@ -15,6 +13,8 @@ import (
 	resourceSdk "github.com/conductorone/baton-sdk/pkg/types/resource"
 	"github.com/grpc-ecosystem/go-grpc-middleware/logging/zap/ctxzap"
 	"go.uber.org/zap"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type roleBuilder struct {
@@ -119,8 +119,8 @@ func (b *roleBuilder) Grants(_ context.Context, _ *v2.Resource, _ *pagination.To
 	return nil, "", nil, nil
 }
 
-// Grant is not supported: the Greenhouse API cannot assign Site Admin or job roles
-// to a user.
+// Grant is not supported: job roles are assigned per job (the API needs a job_id
+// this entitlement doesn't carry), and Site Admin cannot be granted through the API.
 func (b *roleBuilder) Grant(_ context.Context, _ *v2.Resource, entitlement *v2.Entitlement) (annotations.Annotations, error) {
 	return nil, status.Errorf(codes.Unimplemented,
 		"baton-greenhouse: granting role %q is not supported", entitlement.GetResource().GetId().GetResource())

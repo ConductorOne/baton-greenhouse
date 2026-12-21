@@ -4,6 +4,7 @@
 # BATON, the mock already running at BATON_BASE_URL, and the auth env vars for
 # one auth method (see .github/workflows/ci.yaml). Revoking Site Admin cannot
 # be undone, so this replaces the shared grant/revoke/re-grant sync test.
+# Account creation is covered by the shared account-provisioning action.
 set -euo pipefail
 
 CONNECTOR="${CONNECTOR:-./baton-greenhouse}"
@@ -47,7 +48,7 @@ echo "::endgroup::"
 
 echo "::group::Revoke Site Admin"
 # Skip user 1: it is the on-behalf-of admin for v1 writes.
-principal=$(site_admins | tr ' ' '\n' | grep -vx 1 | head -n1)
+principal=$(site_admins | tr ' ' '\n' | grep -vx 1 | head -n1 || true)
 if [ -z "$principal" ]; then
   echo "::error::no site admin to revoke"; exit 1
 fi
@@ -57,17 +58,6 @@ grant_id=$("$BATON" grants --file "$FILE" --entitlement role:site_admin:assigned
 sync
 if site_admins | tr ' ' '\n' | grep -qx "$principal"; then
   echo "::error::user $principal is still a site admin after revoke"; exit 1
-fi
-echo "::endgroup::"
-
-echo "::group::Create account"
-email="ci-created@example.com"
-"$CONNECTOR" --file "$FILE" --create-account-login "$email" --create-account-email "$email" \
-  --create-account-profile "{\"email\":\"$email\",\"first_name\":\"CI\",\"last_name\":\"Created\"}"
-sync
-if ! "$BATON" resources --file "$FILE" --output-format json |
-  jq -e --arg e "$email" '[.resources[] | select(.resource.id.resourceType=="user") | .resource.annotations[]? | .emails[]?.address] | index($e)' >/dev/null; then
-  echo "::error::created account $email not found after sync"; exit 1
 fi
 echo "::endgroup::"
 

@@ -3,6 +3,7 @@ package models
 import (
 	"encoding/json"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -53,18 +54,55 @@ type FutureJobPermission struct {
 	RoleID       int  `json:"role_id,omitempty"`
 }
 
-// TokenError is the error body the Greenhouse token endpoint returns, e.g. {"error": "invalid_client"}.
+// TokenError is the error body the Greenhouse token endpoint returns. The endpoint's
+// error format is undocumented, so besides the OAuth {"error", "error_description"}
+// pair it accepts the Harvest {"message", "errors"} shape and keeps the raw body as
+// a last resort.
 type TokenError struct {
 	Error            string `json:"error"`
 	ErrorDescription string `json:"error_description"`
+	api              APIError
+	raw              string
+}
+
+// maxTokenErrorBody bounds how much of an unrecognized error body goes into the error.
+const maxTokenErrorBody = 256
+
+// UnmarshalJSON decodes the OAuth fields and the Harvest error shape from the same body.
+func (e *TokenError) UnmarshalJSON(data []byte) error {
+	type oauthFields TokenError
+	var f oauthFields
+	if err := json.Unmarshal(data, &f); err != nil {
+		return err
+	}
+	var api APIError
+	if err := json.Unmarshal(data, &api); err != nil {
+		api = APIError{}
+	}
+	raw := strings.TrimSpace(string(data))
+	if len(raw) > maxTokenErrorBody {
+		raw = raw[:maxTokenErrorBody] + "..."
+	}
+	*e = TokenError{Error: f.Error, ErrorDescription: f.ErrorDescription, api: api, raw: raw}
+	return nil
 }
 
 // Message implements uhttp.ErrorResponse.
 func (e *TokenError) Message() string {
-	if e.ErrorDescription != "" {
+	switch {
+	case e.Error != "" && e.ErrorDescription != "":
 		return e.Error + ": " + e.ErrorDescription
+	case e.Error != "":
+		return e.Error
+	case e.ErrorDescription != "":
+		return e.ErrorDescription
+	case e.api.APIMessage != "" || len(e.api.Errors) > 0:
+		return e.api.Message()
+	case e.raw != "" && e.raw != "{}":
+		return e.raw
+	default:
+		return "no error detail in response"
 	}
-	return e.Error
 }
 
 // TokenResponse represents the response from the Greenhouse auth token endpoint

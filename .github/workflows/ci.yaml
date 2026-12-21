@@ -52,6 +52,12 @@ jobs:
           echo "::error::test server did not start"; cat test-server.log; exit 1
       - name: End-to-end test
         run: .github/scripts/test-server-e2e.sh
+      - name: Account provisioning test
+        uses: ConductorOne/github-workflows/actions/account-provisioning@v4
+        with:
+          connector: ./baton-greenhouse
+          account-email: ci-created@example.com
+          account-profile: '{"email":"ci-created@example.com","first_name":"CI","last_name":"Created"}'
       - name: Test server log
         if: failure()
         run: tail -n 200 test-server.log

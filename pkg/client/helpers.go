@@ -26,15 +26,6 @@ func queryValues(params map[string]interface{}) liburl.Values {
 	return p
 }
 
-func urlAddQuery(url string, params map[string]interface{}) (string, error) {
-	parsed, err := liburl.Parse(url)
-	if err != nil {
-		return "", fmt.Errorf("cannot parse URL, error: %w", err)
-	}
-	parsed.RawQuery = queryValues(params).Encode()
-	return parsed.String(), nil
-}
-
 // JobPermissionPaginationTokens holds pagination tokens for job permission requests.
 type JobPermissionPaginationTokens struct {
 	JobPermissionsToken       string

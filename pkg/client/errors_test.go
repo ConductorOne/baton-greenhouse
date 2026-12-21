@@ -177,3 +177,90 @@ func TestV3ValidationErrorMessage(t *testing.T) {
 		t.Fatalf("unexpected error text: %v", err)
 	}
 }
+
+// A token endpoint error keeps its detail whatever shape the body has, and the
+// OAuth error code appears once.
+func TestV3TokenErrorDetail(t *testing.T) {
+	cases := map[string]struct {
+		body string
+		want string
+	}{
+		"oauth error":             {`{"error":"invalid_client"}`, "status 401: invalid_client"},
+		"oauth error description": {`{"error":"invalid_grant","error_description":"bad sub"}`, "status 401: invalid_grant: bad sub"},
+		"harvest message":         {`{"message":"Unauthorized"}`, "status 401: Unauthorized"},
+		"harvest errors list":     {`{"errors":["sub must be a user id"]}`, "status 401: sub must be a user id"},
+		"unknown shape":           {`{"detail":"nope"}`, `status 401: {"detail":"nope"}`},
+		"empty object":            {`{}`, "status 401: no error detail in response"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			mux := http.NewServeMux()
+			mux.HandleFunc("/token", func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(tc.body))
+			})
+			srv := httptest.NewServer(mux)
+			defer srv.Close()
+
+			c, err := NewV3(ctx, "id", "secret", "", srv.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _, _, err = c.ListUsers(ctx, "")
+			if status.Code(err) != codes.Unauthenticated {
+				t.Fatalf("code = %v, want Unauthenticated (err: %v)", status.Code(err), err)
+			}
+			if !strings.HasSuffix(err.Error(), tc.want) {
+				t.Fatalf("error %q does not end with %q", err.Error(), tc.want)
+			}
+			if code := "invalid_client"; strings.Count(err.Error(), code) > 1 {
+				t.Fatalf("error repeats %q: %q", code, err.Error())
+			}
+		})
+	}
+}
+
+// An email in on-behalf-of-user-id (the v1 field holds one) fails at setup and names the field.
+func TestNewV3RejectsNonNumericOnBehalfOf(t *testing.T) {
+	ctx := context.Background()
+	for _, id := range []string{"admin@example.com", "12a", "-5"} {
+		_, err := NewV3(ctx, "id", "secret", id, "")
+		if status.Code(err) != codes.InvalidArgument || !strings.Contains(err.Error(), "on-behalf-of-user-id") {
+			t.Fatalf("NewV3(%q) error = %v, want InvalidArgument naming the field", id, err)
+		}
+	}
+	if _, err := NewV3(ctx, "id", "secret", "4485008007", ""); err != nil {
+		t.Fatalf("numeric ID rejected: %v", err)
+	}
+	if _, err := NewV3(ctx, "id", "secret", "", ""); err != nil {
+		t.Fatalf("empty ID rejected: %v", err)
+	}
+}
+
+// Greenhouse returns an empty users list, not an error, when the authorizing user
+// is not a Site Admin. That must fail rather than read as "no users".
+func TestV3EmptyUsersFirstPageFails(t *testing.T) {
+	ctx := context.Background()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/token", v3TokenHandler)
+	mux.HandleFunc("/v3/users", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[]`))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	c, err := NewV3(ctx, "id", "secret", "", srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := c.ListUsers(ctx, ""); status.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("expected FailedPrecondition, got %v", err)
+	}
+	// A later page may be empty; only the first page is checked.
+	if _, _, _, err := c.ListUsers(ctx, srv.URL+"/v3/users?cursor=abc"); err != nil {
+		t.Fatalf("empty later page should not fail: %v", err)
+	}
+}

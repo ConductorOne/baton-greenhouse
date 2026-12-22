@@ -17,7 +17,7 @@ jobs:
       - name: Build baton-greenhouse
         run: go build ./cmd/baton-greenhouse
       - name: Sync test
-        uses: ConductorOne/github-workflows/actions/sync-test@v2
+        uses: ConductorOne/github-workflows/actions/sync-test@v4
         with:
           connector: ./baton-greenhouse
           baton-entitlement: 'role:site_admin:assigned'

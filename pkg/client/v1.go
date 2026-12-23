@@ -1,8 +1,10 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -288,8 +290,35 @@ func (c *V1Client) ListUserRoles(ctx context.Context, nextPageURL string) ([]mod
 	return out, &rl, nextLink, nil
 }
 
+// v1UserLookup decodes the response to GET /v1/users?email=. Greenhouse documents
+// an array (holding at most the one matching user), but an earlier version of
+// this connector decoded a single object, so both shapes are accepted. An object
+// with no ID counts as no match.
+type v1UserLookup []v1User
+
+func (l *v1UserLookup) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) > 0 && trimmed[0] == '{' {
+		var u v1User
+		if err := json.Unmarshal(trimmed, &u); err != nil {
+			return err
+		}
+		if u.ID == 0 {
+			*l = v1UserLookup{}
+			return nil
+		}
+		*l = v1UserLookup{u}
+		return nil
+	}
+	var users []v1User
+	if err := json.Unmarshal(trimmed, &users); err != nil {
+		return err
+	}
+	*l = users
+	return nil
+}
+
 // getAdminByEmail looks up a user by email and checks that they are a Site Admin.
-// The v1 list-users endpoint returns an array even when filtered by email.
 func (c *V1Client) getAdminByEmail(ctx context.Context, email string) (*v1User, error) {
 	if email == "" {
 		return nil, errors.New("the on-behalf-of email is not configured")
@@ -300,7 +329,7 @@ func (c *V1Client) getAdminByEmail(ctx context.Context, email string) (*v1User, 
 		return nil, err
 	}
 
-	var users []v1User
+	var users v1UserLookup
 	resp, err := c.doRequest(ctx, http.MethodGet, parsedURL, nil, nil, &users, nil)
 	if err != nil {
 		return nil, err

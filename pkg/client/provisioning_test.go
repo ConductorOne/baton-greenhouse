@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 )
@@ -126,5 +127,54 @@ func TestV1RevokeUserSiteAdminSuccessBody(t *testing.T) {
 	}
 	if patched.Load() != 1 {
 		t.Fatalf("expected one PATCH, got %d", patched.Load())
+	}
+}
+
+// GET /v1/users?email= is documented as an array, but an earlier version of the
+// connector decoded a single object, so the lookup accepts both shapes.
+func TestV1AdminLookupAcceptsArrayOrObject(t *testing.T) {
+	tests := []struct {
+		name    string
+		body    string
+		wantID  int
+		wantErr string
+	}{
+		{name: "array", body: `[{"id": 7, "site_admin": true}]`, wantID: 7},
+		{name: "object", body: `{"id": 7, "site_admin": true}`, wantID: 7},
+		{name: "empty array", body: `[]`, wantErr: "no user found"},
+		{name: "empty object", body: `{}`, wantErr: "no user found"},
+		{name: "array not admin", body: `[{"id": 7, "site_admin": false}]`, wantErr: "not a site admin"},
+		{name: "object not admin", body: `{"id": 7}`, wantErr: "not a site admin"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/v1/users" || r.URL.Query().Get("email") != "admin@example.com" {
+					t.Errorf("unexpected request %s", r.URL)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			defer srv.Close()
+
+			c, err := NewV1(ctx, "token", "admin@example.com", srv.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			admin, err := c.getAdminByEmail(ctx, "admin@example.com")
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("expected error containing %q, got %v", tt.wantErr, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if admin.ID != tt.wantID {
+				t.Fatalf("expected admin ID %d, got %d", tt.wantID, admin.ID)
+			}
+		})
 	}
 }

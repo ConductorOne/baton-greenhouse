@@ -8,6 +8,7 @@ import (
 
 	cfg "github.com/conductorone/baton-greenhouse/pkg/config"
 	"github.com/conductorone/baton-greenhouse/pkg/connector"
+	"github.com/conductorone/baton-sdk/pkg/cli"
 	"github.com/conductorone/baton-sdk/pkg/config"
 	"github.com/conductorone/baton-sdk/pkg/connectorbuilder"
 	"github.com/conductorone/baton-sdk/pkg/types"
@@ -20,7 +21,7 @@ var version = "dev"
 func main() {
 	ctx := context.Background()
 
-	_, cmd, err := config.DefineConfiguration(
+	_, cmd, err := config.DefineConfigurationV2(
 		ctx,
 		"baton-greenhouse",
 		getConnector,
@@ -40,13 +41,13 @@ func main() {
 	}
 }
 
-func getConnector(ctx context.Context, ghc *cfg.Greenhouse) (types.ConnectorServer, error) {
+func getConnector(ctx context.Context, ghc *cfg.Greenhouse, runTimeOpts cli.RunTimeOpts) (types.ConnectorServer, error) {
 	l := ctxzap.Extract(ctx)
 	if err := cfg.ValidateConfig(ghc); err != nil {
 		return nil, err
 	}
 
-	cb, err := connector.New(ctx, ghc.On_behalf_of_email, ghc.Username, ghc.BaseUrl)
+	cb, err := connector.New(ctx, ghc, runTimeOpts.SelectedAuthMethod)
 	if err != nil {
 		l.Error("error creating connector", zap.Error(err))
 		return nil, err

@@ -7,14 +7,17 @@ import (
 	"io"
 
 	"github.com/conductorone/baton-greenhouse/pkg/client"
+	cfg "github.com/conductorone/baton-greenhouse/pkg/config"
 	v2 "github.com/conductorone/baton-sdk/pb/c1/connector/v2"
 	"github.com/conductorone/baton-sdk/pkg/annotations"
 	"github.com/conductorone/baton-sdk/pkg/connectorbuilder"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // Connector implements the baton connector interface for Greenhouse.
 type Connector struct {
-	client *client.GreenhouseClient
+	client client.Client
 }
 
 // ResourceSyncers returns a ResourceSyncer for each resource type that should be synced from the upstream service.
@@ -73,18 +76,43 @@ func (d *Connector) Metadata(_ context.Context) (*v2.ConnectorMetadata, error) {
 	}, nil
 }
 
-// Validate is called to ensure that the connector is properly configured. It should exercise any API credentials
-// to be sure that they are valid.
-func (d *Connector) Validate(_ context.Context) (annotations.Annotations, error) {
+// Validate reads the first page of user roles and of users, both needed by every
+// sync. With OAuth client credentials this also fetches a token, so bad credentials,
+// a missing list scope, or an on-behalf-of user who is not a Site Admin (Greenhouse
+// then returns no users) fail at setup rather than on the first sync.
+func (d *Connector) Validate(ctx context.Context) (annotations.Annotations, error) {
+	if _, _, _, err := d.client.ListUserRoles(ctx, ""); err != nil {
+		return nil, fmt.Errorf("baton-greenhouse: failed to validate credentials: %w", err)
+	}
+	if _, _, _, err := d.client.ListUsers(ctx, ""); err != nil {
+		return nil, fmt.Errorf("baton-greenhouse: failed to validate credentials: %w", err)
+	}
 	return nil, nil
 }
 
-// New returns a new instance of the connector.
-func New(ctx context.Context, onBehalfOf, username, baseURL string) (*Connector, error) {
-	c, err := client.New(ctx, username, onBehalfOf, baseURL)
-	if err != nil {
-		return nil, fmt.Errorf("unable to create a connector, error: %w", err)
+// New returns a new instance of the connector. The auth method is the field group
+// selected in the configuration: OAuth client credentials use Harvest v3, and the
+// API token group uses Harvest v1. An empty auth method resolves to the API token
+// group, so configurations that never selected one keep using v1.
+func New(ctx context.Context, ghc *cfg.Greenhouse, authMethod string) (*Connector, error) {
+	var (
+		c   client.Client
+		err error
+	)
+
+	switch authMethod {
+	case cfg.OAuthClientCredsGroup:
+		c, err = client.NewV3(ctx, ghc.GreenhouseClientId, ghc.GreenhouseClientSecret, ghc.OnBehalfOfUserId, ghc.BaseUrl)
+	case cfg.APITokenGroup, "":
+		c, err = client.NewV1(ctx, ghc.Username, ghc.On_behalf_of_email, ghc.BaseUrl)
+	default:
+		return nil, status.Errorf(codes.InvalidArgument,
+			"baton-greenhouse: unknown auth method %q; use %q or %q", authMethod, cfg.APITokenGroup, cfg.OAuthClientCredsGroup)
 	}
+	if err != nil {
+		return nil, fmt.Errorf("baton-greenhouse: unable to create a connector: %w", err)
+	}
+
 	return &Connector{
 		client: c,
 	}, nil

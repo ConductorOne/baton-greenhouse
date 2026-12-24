@@ -1,12 +1,81 @@
 name: ci
 on: pull_request
 jobs:
-  test:
+  # Credential-free end-to-end test against the mock in cmd/test-server, once per
+  # auth method. The credentials below are the mock's defaults, not real ones.
+  test-server:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - api: v1
+            auth-method: api-token
+          - api: v3
+            auth-method: oauth-client-credentials
+    name: test-server (${{ matrix.api }})
+    env:
+      BATON_LOG_LEVEL: debug
+      BATON_BASE_URL: http://localhost:9191
+      BATON_AUTH_METHOD: ${{ matrix.auth-method }}
+      BATON_USERNAME: ${{ matrix.api == 'v1' && 'test-api-key' || '' }}
+      BATON_ON_BEHALF_OF_EMAIL: ${{ matrix.api == 'v1' && 'user1@example-corp.com' || '' }}
+      BATON_GREENHOUSE_CLIENT_ID: ${{ matrix.api == 'v3' && 'test-client-id' || '' }}
+      BATON_GREENHOUSE_CLIENT_SECRET: ${{ matrix.api == 'v3' && 'test-client-secret' || '' }}
+      # Fixed seed, so the mock's data and the expected counts are stable.
+      MOCK_SEED: '7'
+      MOCK_RATE_LIMIT: '100000'
+      EXPECT_USERS: '50'
+      EXPECT_ROLES: '11'
+      EXPECT_GRANTS: '209'
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      - name: Install Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build connector and test server
+        run: |
+          go build -o baton-greenhouse ./cmd/baton-greenhouse
+          go build -o test-server ./cmd/test-server
+      - name: Install baton
+        uses: ConductorOne/github-workflows/actions/get-baton@v4
+      - name: Start test server
+        run: ./test-server > test-server.log 2>&1 &
+      - name: Wait for test server
+        run: |
+          for i in $(seq 1 20); do
+            [ "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:9191/v1/users)" = "401" ] && exit 0
+            sleep 1
+          done
+          echo "::error::test server did not start"; cat test-server.log; exit 1
+      - name: End-to-end test
+        run: .github/scripts/test-server-e2e.sh
+      - name: Account provisioning test
+        uses: ConductorOne/github-workflows/actions/account-provisioning@v4
+        with:
+          connector: ./baton-greenhouse
+          account-email: ci-created@example.com
+          account-profile: '{"email":"ci-created@example.com","first_name":"CI","last_name":"Created"}'
+      - name: Test server log
+        if: failure()
+        run: tail -n 200 test-server.log
+
+  # Sync against a live Greenhouse tenant. Disabled until there are credentials
+  # for one: set the repository variable GREENHOUSE_LIVE_CI to "true" and the
+  # USERNAME and EMAIL secrets (v1 API key and on-behalf-of email) to enable it.
+  # It only syncs and checks an existing Site Admin grant: revoking Site Admin
+  # cannot be undone, so it must not run on every pull request.
+  live-test:
+    if: vars.GREENHOUSE_LIVE_CI == 'true'
     runs-on: ubuntu-latest
     env:
       BATON_LOG_LEVEL: debug
       BATON_USERNAME: ${{ secrets.USERNAME }}
       BATON_ON_BEHALF_OF_EMAIL: ${{ secrets.EMAIL }}
+      BATON_ENTITLEMENT: 'role:site_admin:assigned'
+      BATON_PRINCIPAL: '4485008007'
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -16,10 +85,11 @@ jobs:
           go-version-file: go.mod
       - name: Build baton-greenhouse
         run: go build ./cmd/baton-greenhouse
-      - name: Sync test
-        uses: ConductorOne/github-workflows/actions/sync-test@v4
-        with:
-          connector: ./baton-greenhouse
-          baton-entitlement: 'role:site_admin:assigned'
-          baton-principal: '4485008007'
-          baton-principal-type: 'user'
+      - name: Install baton
+        uses: ConductorOne/github-workflows/actions/get-baton@v4
+      - name: Sync
+        run: ./baton-greenhouse
+      - name: Check Site Admin grant
+        run: |
+          baton grants --entitlement="$BATON_ENTITLEMENT" --output-format=json |
+            jq --exit-status ".grants[] | select(.principal.id.resource == \"$BATON_PRINCIPAL\")"
